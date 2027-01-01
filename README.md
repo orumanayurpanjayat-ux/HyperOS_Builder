@@ -26,6 +26,27 @@ adding a device is a config file, not a code change.
 | **OnePlus 13** | `PJZ110` | ✅ Fully Supported |
 | **OnePlus 15** | `PLK110` | ⚠️ Supported but untested |
 
+## Galaxy S24 Ultra (`GalaxyS24Ultra`, e3q): experimental
+
+Never booted on hardware. Needs a bootloader unlocked **before** One UI 8.
+
+```bash
+./port.sh --device GalaxyS24Ultra --stock <samsung-firmware.zip> --hyperos <houji-ota.zip>
+```
+
+- Donor: Xiaomi 14 (houji). Try HyperOS 3 (Android 16) before HyperOS 4 (Android 17).
+- `--stock`: One UI 7 or older firmware zip, AP tar, or super.img.
+- Not handled: fingerprint, camera, S Pen, display calibration, SELinux policy.
+- Output is `out/HyperOS-GalaxyS24Ultra-port.tar` (`super` + disabled `vbmeta`).
+
+### Flashing (wipes the phone)
+
+1. Use stock firmware matching the version on the phone. Keep the full stock
+   firmware (BL, AP, CP, CSC) ready for recovery.
+2. Download mode, Odin: put the `.tar` in the **AP** slot only. Untick
+   "Auto Reboot".
+3. Boot straight into recovery and format data, then reboot.
+
 ## Requirements
 
 Linux x86_64.

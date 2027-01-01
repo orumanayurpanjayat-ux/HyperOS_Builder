@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # HyperOS (2-4) -> OnePlus auto-porter (multi-device; see devices/).
-#   ./port.sh --device <OnePlus13|OnePlus15> --stock <stock-rom> --hyperos <hyperos-rom>
+#   ./port.sh --device <OnePlus13|OnePlus15|GalaxyS24Ultra> --stock <stock-rom> --hyperos <hyperos-rom>
 # Inputs: URL, zip, payload.bin or an unpacked directory.
 
 set -euo pipefail
@@ -59,6 +59,12 @@ while IFS= read -r line; do
     v="$(printf '%s' "$v" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     [ -n "$k" ] && eval "DEV_${k}=\$v"
 done < "$HERE/devices/$DEVICE/device.conf"
+FAMILY="${DEV_family:-oneplus}"
+# Samsung must never inherit OnePlus fixes or overlays
+if [ "$FAMILY" = samsung ]; then
+    FIXES="$HERE/devices/$DEVICE/fixes"
+    RES="$HERE/devices/$DEVICE/RES"
+fi
 [ -x "$MKFS" ] || die "missing $MKFS"
 [ -x "$EXTRACT" ] || die "missing $EXTRACT"
 
@@ -146,7 +152,10 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     done
 }
 
-unpack_erofs() { log "unpacking $(basename "$1")"; quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2"; }
+unpack_erofs() {
+    [ "$(od -An -tx1 -j1024 -N4 "$1" | tr -d ' ')" = e2e1f5e0 ] || die "$1 is not EROFS (unsupported)"
+    log "unpacking $(basename "$1")"; quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2"
+}
 
 # build.prop helpers
 prop_append() {   # file header line...
@@ -200,6 +209,10 @@ STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)"
 HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)"
 
 log "== extracting payloads =="
+if [ "$FAMILY" = samsung ]; then
+    run "$PY" "$HERE/lib/samsung_stock.py" "$STOCK_SRC" "$DL/stock_img"
+    STOCK_SRC="$DL/stock_img"
+fi
 get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
 get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
 
@@ -216,6 +229,8 @@ MIEXT="$WORK/mi_ext"
 PRODUCT="$WORK/product"; SYS="$WORK/system/system"
 SYSEXT="$WORK/system_ext"; VENDOR="$WORK/vendor"; ODM="$WORK/odm"
 PROD_BP="$PRODUCT/etc/build.prop"
+ODM_BP="$ODM/build.prop"
+[ -f "$ODM/etc/build.prop" ] && [ ! -f "$ODM_BP" ] && ODM_BP="$ODM/etc/build.prop"
 
 log "[1] folding mi_ext into product + system"
 [ -d "$MIEXT/product" ] && cp -a "$MIEXT/product/." "$PRODUCT/" && rm -rf "$MIEXT/product"
@@ -244,14 +259,14 @@ fi
 log "[6] OP13 vendor props applied from fixes/vendor.build.prop (in [FIX])"
 
 log "[7] odm/build.prop: Xiaomi attestation block"
-apply_fix "$ODM/build.prop" "# $SIG" odm.build.prop
+apply_fix "$ODM_BP" "# $SIG" odm.build.prop
 
 log "[8] odm/build.prop: removing import lines"
-prop_remove_prefix "$ODM/build.prop" "import"
+prop_remove_prefix "$ODM_BP" "import"
 
 log "[9] removing ro.vendor.oplus.sensor.high_pwm_rgb"
 prop_remove_prefix "$VENDOR/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
-prop_remove_prefix "$ODM/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
+prop_remove_prefix "$ODM_BP" "ro.vendor.oplus.sensor.high_pwm_rgb"
 
 log "[10] product/etc/build.prop: density 600 + status bar tint"
 apply_fix "$PROD_BP" "# $SIG" product.build.prop
@@ -259,6 +274,7 @@ apply_fix "$PROD_BP" "# $SIG" product.build.prop
 log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
 rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
 
+if [ -n "${DEV_camera_gdrive_id:-}" ]; then
 log "[12] removing product/priv-app/MiuiCamera (replaced from RES)"
 rm -rf "$PRODUCT/priv-app/MiuiCamera"
 
@@ -271,6 +287,8 @@ if [ ! -f "$CAM" ]; then
     run unzip -o -q "$RES/_MiuiCamera.zip" -d "$RES/product/priv-app/"
     rm -f "$RES/_MiuiCamera.zip"
     [ -f "$CAM" ] || die "camera zip did not contain MiuiCamera/MiuiCamera.apk"
+fi
+
 fi
 
 # RES overlay
@@ -303,6 +321,12 @@ if [ -d "$DDIR/displayconfig" ]; then
     cp -a "$DDIR/displayconfig/." "$WORK/product/etc/displayconfig/"
 fi
 DEVNAME="$(grep -m1 -E '^ro\.product\.(vendor\.)?device=' "$VENDOR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')"
+# no device file: reuse the donor's (Xiaomi 14 = houji) under the target name
+DONOR_FEAT="$PRODUCT/etc/device_features/houji.xml"
+if [ "$FAMILY" = samsung ] && [ -n "$DEVNAME" ] && [ -f "$DONOR_FEAT" ]; then
+    cp "$DONOR_FEAT" "$PRODUCT/etc/device_features/$DEVNAME.xml"
+    log "    donor houji.xml -> $DEVNAME.xml"
+fi
 if [ -f "$DDIR/device_features.xml" ] && [ -n "$DEVNAME" ]; then
     mkdir -p "$WORK/product/etc/device_features"
     cp "$DDIR/device_features.xml" "$WORK/product/etc/device_features/$DEVNAME.xml"
@@ -314,7 +338,7 @@ prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.us.target" "${DEV_fod_t
 prop_set "$VENDOR/build.prop" "persist.sys.miui_resolution" "${DEV_miui_resolution:-}"
 prop_set "$PROD_BP" "persist.miui.density_v2" "${DEV_density:-}"
 prop_set "$PROD_BP" "ro.sf.lcd_density" "${DEV_density:-}"
-prop_set "$ODM/build.prop" "ro.product.odm.marketname" "${DEV_marketname:-}"
+prop_set "$ODM_BP" "ro.product.odm.marketname" "${DEV_marketname:-}"
 
 # SELinux config synthesis (delegated to Python helper)
 log "== syncing SELinux config =="
@@ -347,11 +371,17 @@ for part in "${PACK_PARTS[@]}"; do
     IMGS+=("$img")
 done
 
+if [ "$FAMILY" = samsung ]; then
+    log "== building Odin package =="
+    ZIP="$OUT/$NAME.tar"
+    run "$PY" "$HERE/lib/samsung_pack.py" "$DL/stock_img" "$OUT" "$ZIP"
+else
 # uncompressed zip
 ZIP="$OUT/$NAME.zip"
 log "packing uncompressed zip: $ZIP"
 rm -f "$ZIP"
 ( cd "$OUT" && zip -0 -X -j "$ZIP" "${IMGS[@]##*/}" >/dev/null )
+fi
 log "done: $ZIP"
 
 [ "$KEEP_WORK" -eq 1 ] || rm -rf "$DL"

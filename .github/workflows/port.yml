@@ -10,8 +10,9 @@ on:
         options:
           - OnePlus13
           - OnePlus15
+          - GalaxyS24Ultra
       stock_url:
-        description: "OnePlus stock ROM link for that device (full OTA/fastboot zip or payload.bin)"
+        description: "Stock ROM link (OnePlus OTA zip/payload.bin, or Samsung firmware zip/AP tar)"
         required: true
         type: string
       hyperos_url:
@@ -56,7 +57,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: HyperOS-${{ inputs.device }}-port
-          path: out/*.zip
+          path: |
+            out/*.zip
+            out/*.tar
           if-no-files-found: error
           compression-level: 0
 
@@ -66,7 +69,7 @@ jobs:
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
         run: |
           [ -n "$PIXELDRAIN_API_KEY" ] || { echo "::warning::PIXELDRAIN_API_KEY not set; skipping upload."; exit 0; }
-          ZIP="$(ls out/*.zip | head -n1)"; NAME="$(basename "$ZIP")"
+          ZIP="$(ls out/*.zip out/*.tar 2>/dev/null | head -n1)"; NAME="$(basename "$ZIP")"
           echo "uploading $NAME ($(du -h "$ZIP" | cut -f1)) to pixeldrain"
           CODE="$(curl -s -w '%{http_code}' -o pd.json -T "$ZIP" -u ":$PIXELDRAIN_API_KEY" \
             "https://pixeldrain.com/api/filesystem/me/$NAME?make_parents=true")"
