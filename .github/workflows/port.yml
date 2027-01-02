@@ -47,6 +47,9 @@ jobs:
           chmod +x requirements.sh port.sh
           ./requirements.sh
 
+      - name: Run builder regression tests
+        run: python3 -m unittest discover -s tests -v
+
       - name: Free up disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true

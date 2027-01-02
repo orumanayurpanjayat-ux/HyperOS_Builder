@@ -146,6 +146,47 @@ def fix_genfs(donor, stock):
             else: out.append(l)
         if len(out) != len(ls): save(f, out)
 
+def fix_s24u_battery_typealias(work, platform_cil):
+    """Drop the API-34 e3q alias when a newer donor owns the public type name.
+
+    The DZG1 S24 Ultra vendor policy aliases the Android-14 public
+    |sysfs_battery_supply| type to its private |vendor_sysfs_battery_supply|.
+    Newer donor policies declare |sysfs_battery_supply| themselves, so keeping
+    that compatibility alias makes secilc reject the merged policy. Vendor
+    rules and genfs labels already use the private vendor type; remove only
+    the obsolete alias pair and retain that type and its rules.
+    """
+    vendor = os.path.join(work, "vendor", "etc", "selinux", "vendor_sepolicy.cil")
+    if not os.path.isfile(vendor):
+        return
+    platform_types = set()
+    type_decl = re.compile(r"^\s*\(type\s+([A-Za-z0-9_.]+)(?:\s|\))")
+    for path in platform_cil:
+        for line in lines(path):
+            match = type_decl.match(line)
+            if match:
+                platform_types.add(match.group(1))
+    if "sysfs_battery_supply" not in platform_types:
+        return
+
+    vendor_lines = lines(vendor)
+    alias = re.compile(r"^\s*\(typealias\s+sysfs_battery_supply\)\s*$")
+    actual = re.compile(
+        r"^\s*\(typealiasactual\s+sysfs_battery_supply\s+vendor_sysfs_battery_supply\)\s*$"
+    )
+    alias_count = sum(bool(alias.match(line)) for line in vendor_lines)
+    actual_count = sum(bool(actual.match(line)) for line in vendor_lines)
+    exact_refs = sum(
+        len(re.findall(r"(?<![A-Za-z0-9_])sysfs_battery_supply(?![A-Za-z0-9_])", line))
+        for line in vendor_lines
+    )
+    if alias_count != 1 or actual_count != 1 or exact_refs != 2:
+        note("kept S24U sysfs_battery_supply alias: vendor policy has an unexpected layout")
+        return
+
+    save(vendor, [line for line in vendor_lines if not alias.match(line) and not actual.match(line)])
+    note("removed obsolete API-34 sysfs_battery_supply alias; retained vendor_sysfs_battery_supply")
+
 def fix_property_contexts(work, cil):
     types = set()
     for f in cil:
@@ -184,6 +225,7 @@ def secilc(head, rest):
 def check(work):
     head, rest, donor, stock = policy_files(work)
     fix_genfs(donor, stock)
+    fix_s24u_battery_typealias(work, head + donor[1:])
     fix_property_contexts(work, head + rest)
     if not shutil.which("secilc"):
         note("WARNING: secilc not installed, SELinux policy NOT verified"); return
