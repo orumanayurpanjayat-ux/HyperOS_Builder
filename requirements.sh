@@ -29,10 +29,10 @@ install_packages() {
             ;;
         *debian*|*ubuntu*|*mint*|*pop*)
             $SUDO apt-get update
-            $SUDO apt-get install -y python3 aria2 curl unzip zip tar lz4
+            $SUDO apt-get install -y python3 aria2 curl unzip zip tar lz4 secilc
             ;;
         *fedora*|*rhel*|*centos*)
-            $SUDO dnf install -y python3 aria2 curl unzip zip tar lz4
+            $SUDO dnf install -y python3 aria2 curl unzip zip tar lz4 secilc
             ;;
         *)
             echo "unsupported distro; install manually: python3 aria2 curl unzip zip tar lz4"

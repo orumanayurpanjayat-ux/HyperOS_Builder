@@ -191,7 +191,7 @@ apply_fix() {   # target header fixfile
     [ -f "$fixfile" ] || return 0
     local lines=()
     mapfile -t lines < <(grep -v '^[[:space:]]*#' "$fixfile" | grep -v '^[[:space:]]*$' || true)
-    [ ${#lines[@]} -gt 0 ] && prop_append "$target" "$header" "${lines[@]}"
+    if [ ${#lines[@]} -gt 0 ]; then prop_append "$target" "$header" "${lines[@]}"; fi
 }
 prop_set() {   # file key value ; replace key=... (append if absent)
     local file="$1" key="$2" val="$3"
@@ -211,6 +211,8 @@ HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)"
 log "== extracting payloads =="
 if [ "$FAMILY" = samsung ]; then
     run "$PY" "$HERE/lib/samsung_stock.py" "$STOCK_SRC" "$DL/stock_img"
+    # free disk: drop the firmware we downloaded (never a file you passed in)
+    case "$STOCK_SRC" in "$DL"/*) rm -f "$STOCK_SRC";; esac
     STOCK_SRC="$DL/stock_img"
 fi
 get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
@@ -224,13 +226,19 @@ unpack_erofs "$IMG_system_ext" "$WORK"
 unpack_erofs "$IMG_product" "$WORK"
 unpack_erofs "$IMG_mi_ext" "$WORK"
 MIEXT="$WORK/mi_ext"
+if [ "$FAMILY" = samsung ] && [ "$KEEP_WORK" -eq 0 ]; then
+    for f in "$HOS4_SRC" "$IMG_system" "$IMG_system_ext" "$IMG_product" "$IMG_mi_ext"; do
+        case "$f" in "$DL"/*) rm -f "$f";; esac
+    done
+fi
 
 # 12-step assembly
 PRODUCT="$WORK/product"; SYS="$WORK/system/system"
 SYSEXT="$WORK/system_ext"; VENDOR="$WORK/vendor"; ODM="$WORK/odm"
 PROD_BP="$PRODUCT/etc/build.prop"
 ODM_BP="$ODM/build.prop"
-[ -f "$ODM/etc/build.prop" ] && [ ! -f "$ODM_BP" ] && ODM_BP="$ODM/etc/build.prop"
+# init on a modern vendor reads only odm/etc/build.prop
+if [ "$FAMILY" = samsung ]; then ODM_BP="$ODM/etc/build.prop"; mkdir -p "$ODM/etc"; fi
 
 log "[1] folding mi_ext into product + system"
 [ -d "$MIEXT/product" ] && cp -a "$MIEXT/product/." "$PRODUCT/" && rm -rf "$MIEXT/product"
@@ -256,19 +264,22 @@ if [ -d "$PRODUCT/pangu/system" ]; then
 fi
 
 # step 6 vendor props live in fixes/vendor.build.prop, applied in [FIX] below
-log "[6] OP13 vendor props applied from fixes/vendor.build.prop (in [FIX])"
+log "[6] vendor props: applied in [FIX] if the device has any"
 
 log "[7] odm/build.prop: Xiaomi attestation block"
 apply_fix "$ODM_BP" "# $SIG" odm.build.prop
 
-log "[8] odm/build.prop: removing import lines"
-prop_remove_prefix "$ODM_BP" "import"
+# OnePlus only: Samsung's odm imports must stay
+if [ "$FAMILY" != samsung ]; then
+    log "[8] odm/build.prop: removing import lines"
+    prop_remove_prefix "$ODM_BP" "import"
+fi
 
 log "[9] removing ro.vendor.oplus.sensor.high_pwm_rgb"
 prop_remove_prefix "$VENDOR/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
 prop_remove_prefix "$ODM_BP" "ro.vendor.oplus.sensor.high_pwm_rgb"
 
-log "[10] product/etc/build.prop: density 600 + status bar tint"
+log "[10] product/etc/build.prop: display fixes"
 apply_fix "$PROD_BP" "# $SIG" product.build.prop
 
 log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
@@ -300,6 +311,11 @@ if [ -d "$RES" ]; then
         mkdir -p "$WORK/$pname"
         cp -a "$part". "$WORK/$pname/"
     done
+fi
+
+if [ "$FAMILY" = samsung ]; then
+    # the setup wizard replacement is not device specific, so Samsung needs it too
+    cp -a "$HERE/RES/system_ext/." "$SYSEXT/"
 fi
 
 # vendor line-based fixes
@@ -335,10 +351,17 @@ fi
 prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.location.X_Y" "${DEV_fod_location:-}"
 prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.size.width_height" "${DEV_fod_size:-}"
 prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.us.target" "${DEV_fod_target:-}"
-prop_set "$VENDOR/build.prop" "persist.sys.miui_resolution" "${DEV_miui_resolution:-}"
+# vendor_init may not set persist.sys.*, so Samsung gets it from product
+RES_BP="$VENDOR/build.prop"; [ "$FAMILY" = samsung ] && RES_BP="$PROD_BP"
+prop_set "$RES_BP" "persist.sys.miui_resolution" "${DEV_miui_resolution:-}"
 prop_set "$PROD_BP" "persist.miui.density_v2" "${DEV_density:-}"
 prop_set "$PROD_BP" "ro.sf.lcd_density" "${DEV_density:-}"
 prop_set "$ODM_BP" "ro.product.odm.marketname" "${DEV_marketname:-}"
+
+if [ "$FAMILY" = samsung ]; then
+    log "== Samsung mount points =="
+    run "$PY" "$HERE/lib/samsung_fixups.py" mounts "$WORK"
+fi
 
 # SELinux config synthesis (delegated to Python helper)
 log "== syncing SELinux config =="
@@ -352,6 +375,11 @@ if [ -d "$VENDOR/etc/permissions" ]; then
         run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" vendor \
             "etc/permissions/$(basename "$f")" vendor_configs_file 0644
     done
+fi
+
+if [ "$FAMILY" = samsung ]; then
+    log "== pre-flash checks =="
+    run "$PY" "$HERE/lib/samsung_fixups.py" check "$WORK"
 fi
 
 # pack
@@ -369,6 +397,7 @@ for part in "${PACK_PARTS[@]}"; do
         "$img" "$WORK/$part"
     log "  -> $(du -h "$img" | cut -f1)"
     IMGS+=("$img")
+    if [ "$FAMILY" = samsung ] && [ "$KEEP_WORK" -eq 0 ]; then rm -rf "${WORK:?}/$part"; fi
 done
 
 if [ "$FAMILY" = samsung ]; then

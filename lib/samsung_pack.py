@@ -3,7 +3,7 @@
 usage: samsung_pack.py <stock_dir> <built_dir> <out.tar>
 Partitions found in <built_dir> replace stock ones; the rest are kept. Also adds
 a vbmeta.img with verity and verification disabled."""
-import hashlib, os, struct, subprocess, sys, tarfile
+import hashlib, json, os, struct, subprocess, sys, tarfile
 
 BUILT = ("system", "system_ext", "product", "vendor", "odm")
 BLK = 4096
@@ -101,32 +101,37 @@ def disabled_vbmeta():
     h[128:135] = b"avbtool"
     return bytes(h).ljust(BLK, b"\0")
 
+def vbmeta_image(stock):
+    """Patch the stock vbmeta (keeps its descriptors) or make an empty one."""
+    p = os.path.join(stock, "vbmeta.img")
+    if not os.path.exists(p): return disabled_vbmeta()
+    d = bytearray(open(p, "rb").read())
+    if d[:4] != b"AVB0": die("stock vbmeta.img is not a vbmeta image")
+    struct.pack_into(">I", d, 120, struct.unpack_from(">I", d, 120)[0] | 3)
+    return bytes(d)
+
 def main(stock, built, out):
     head = open(os.path.join(stock, "super_head.bin"), "rb").read()
-    meta = head[12288:]
-    hsize = struct.unpack_from("<I", meta, 8)[0]
-    off, num, esz = struct.unpack_from("<III", meta, 80)
-    files, sizes = {}, {}
-    for k in range(num):
-        name = meta[hsize + off + k * esz:][:36].rstrip(b"\0").decode()
-        b = base(name)
-        stockimg = os.path.join(stock, b + ".img")
-        if not os.path.exists(stockimg): continue   # empty slot in stock
-        new = os.path.join(built, b + ".img")
-        files[name] = new if b in BUILT and os.path.exists(new) else stockimg
-        sizes[name] = os.path.getsize(files[name])
-    lost = [p for p in BUILT if p not in {base(n) for n in sizes}]
+    parts = json.load(open(os.path.join(stock, "super_info.json")))["parts"]
+    lost = [p for p in BUILT if p not in parts.values()]
     if lost: die("stock super has no slot for: " + ", ".join(lost))
-    if len({base(n) for n in sizes}) != len(sizes): die("both A/B slots populated")
+    files, sizes = {}, {}
+    for name, b in parts.items():
+        new = os.path.join(built, b + ".img")
+        f = new if b in BUILT and os.path.exists(new) else os.path.join(stock, b + ".img")
+        if not os.path.exists(f): die("no image for partition " + name)
+        files[name], sizes[name] = f, os.path.getsize(f)
     blob, layout, devsize, slots = build_meta(head, sizes)
     work = os.path.dirname(os.path.abspath(out))
     sup, vb = os.path.join(work, "super.img"), os.path.join(work, "vbmeta.img")
     write_sparse(sup, head, blob, slots, layout, files, devsize)
-    open(vb, "wb").write(disabled_vbmeta())
+    open(vb, "wb").write(vbmeta_image(stock))
     for f in (sup, vb):
         subprocess.run(["lz4", "-f", "-q", "-B6", "--content-size", f, f + ".lz4"], check=True)
         os.remove(f)
-    with tarfile.open(out, "w", format=tarfile.USTAR_FORMAT) as t:
+    # ustar cannot hold a member of 8 GiB or more
+    big = any(os.path.getsize(f + ".lz4") >= 8 << 30 for f in (sup, vb))
+    with tarfile.open(out, "w", format=tarfile.GNU_FORMAT if big else tarfile.USTAR_FORMAT) as t:
         for f in (sup, vb):
             t.add(f + ".lz4", os.path.basename(f) + ".lz4")
             os.remove(f + ".lz4")

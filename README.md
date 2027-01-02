@@ -36,8 +36,18 @@ Never booted on hardware. Needs a bootloader unlocked **before** One UI 8.
 
 - Donor: Xiaomi 14 (houji). Try HyperOS 3 (Android 16) before HyperOS 4 (Android 17).
 - `--stock`: One UI 7 or older firmware zip, AP tar, or super.img.
-- Not handled: fingerprint, camera, S Pen, display calibration, SELinux policy.
+- The build adds the mount points the stock fstab needs, removes SELinux
+  clashes and stops if the combined policy does not compile (`secilc`).
 - Output is `out/HyperOS-GalaxyS24Ultra-port.tar` (`super` + disabled `vbmeta`).
+
+### Expected to be broken
+
+The stock vendor drivers are made for One UI; LineageOS had to write its own
+fingerprint and radio drivers.
+
+- Fingerprint: do not expect it to work.
+- Calls, SMS, mobile data: likely broken. Do not rely on this as your phone.
+- S Pen features, Xiaomi camera app, punch-hole/status bar alignment.
 
 ### Flashing (wipes the phone)
 
