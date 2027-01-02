@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fixes and pre-flash checks for HyperOS on a Samsung vendor.
-usage: samsung_fixups.py mounts|check <work>
+usage: samsung_fixups.py mounts|services|check <work>
 mounts: create the mount points the stock vendor fstab expects.
+services: switch off vendor services that need One UI.
 check:  remove SELinux clashes, then compile the policy the way init will."""
 import glob, os, re, shutil, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,6 +55,21 @@ def mounts(work):
             ent[key] = ["0", "0", "0755"]
             save(fsc, [" ".join([k] + ent[k]) for k in order] + [""])
         note("mount point added: %s (in %s.img)" % (mnt, part))
+
+# ---- vendor services ------------------------------------------------------
+def services(work):
+    # VaultKeeper expects One UI; LineageOS ships without it
+    for part in ("vendor", "odm"):
+        for rc in glob.glob("%s/%s/etc/init/**/*.rc" % (work, part), recursive=True):
+            out, skip, hit = [], False, False
+            for l in lines(rc):
+                if l.split()[:1] in (["service"], ["on"], ["import"]):
+                    skip = l.split()[0] == "service" and "vaultkeeper" in l.lower()
+                    if skip:
+                        hit = True
+                        note("disabled service %s (%s)" % (l.split()[1], os.path.basename(rc)))
+                if not skip: out.append(l)
+            if hit: save(rc, out)
 
 # ---- SELinux --------------------------------------------------------------
 def policy_files(work):
@@ -156,4 +172,4 @@ def check(work):
         note("SELinux policy compiles")
 
 if __name__ == "__main__":
-    {"mounts": mounts, "check": check}[sys.argv[1]](sys.argv[2])
+    {"mounts": mounts, "services": services, "check": check}[sys.argv[1]](sys.argv[2])

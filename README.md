@@ -40,6 +40,16 @@ Never booted on hardware. Needs a bootloader unlocked **before** One UI 8.
   clashes and stops if the combined policy does not compile (`secilc`).
 - Output is `out/HyperOS-GalaxyS24Ultra-port.tar` (`super` + disabled `vbmeta`).
 
+### If it boot loops
+
+Build with `--debug` (or tick **debug** in Actions), flash, then run
+`adb logcat -b all > boot.txt` while it loops. If `adb devices` never shows the
+phone, it is failing before USB starts: get `/sys/fs/pstore` from recovery.
+Flash a normal build once it boots, because a debug build is open over USB.
+
+`--vendor <vendor.img>` swaps in your own EROFS vendor; `--stock` is still needed.
+`tools/get-vendor-info.ps1` zips the vendor config files for troubleshooting.
+
 ### Expected to be broken
 
 The stock vendor drivers are made for One UI; LineageOS had to write its own

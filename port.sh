@@ -2,6 +2,8 @@
 # HyperOS (2-4) -> OnePlus auto-porter (multi-device; see devices/).
 #   ./port.sh --device <OnePlus13|OnePlus15|GalaxyS24Ultra> --stock <stock-rom> --hyperos <hyperos-rom>
 # Inputs: URL, zip, payload.bin or an unpacked directory.
+#   --vendor <vendor.img>  use this EROFS vendor instead of the stock ROM's
+#   --debug                USB debugging on from boot, no prompt (for logs)
 
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +31,7 @@ quiet_run() {
 
 # args
 DEVICE=""; STOCK=""; HOS4=""; WORK="work"; OUT="out"; RES="$HERE/RES"
-NAME=""; KEEP_WORK=0
+NAME=""; KEEP_WORK=0; DEBUG=0; VENDOR_IMG=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --device) DEVICE="$2"; shift 2;;
@@ -40,6 +42,8 @@ while [ $# -gt 0 ]; do
         --res) RES="$2"; shift 2;;
         --name) NAME="$2"; shift 2;;
         --keep-work) KEEP_WORK=1; shift;;
+        --vendor) VENDOR_IMG="$2"; shift 2;;
+        --debug) DEBUG=1; shift;;
         -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
         *) die "unknown arg: $1";;
     esac
@@ -48,7 +52,10 @@ done
 [ -f "$HERE/devices/$DEVICE/device.conf" ] || die "unknown device: $DEVICE (see devices/)"
 [ -n "$STOCK" ] || die "--stock is required (OnePlus stock ROM)"
 [ -n "$HOS4" ] || die "--hyperos is required (HyperOS 2-4 ROM)"
-[ -n "$NAME" ] || NAME="HyperOS-$DEVICE-port"
+if [ -z "$NAME" ]; then
+    NAME="HyperOS-$DEVICE-port"
+    if [ "$DEBUG" -eq 1 ]; then NAME="$NAME-debug"; fi
+fi
 
 # load devices/<DEVICE>/device.conf (key=value) into DEV_<key> vars
 while IFS= read -r line; do
@@ -216,6 +223,14 @@ if [ "$FAMILY" = samsung ]; then
     STOCK_SRC="$DL/stock_img"
 fi
 get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
+if [ -n "$VENDOR_IMG" ]; then
+    [ -f "$VENDOR_IMG" ] || die "--vendor: no such file: $VENDOR_IMG"
+    # linked as vendor.img: the extractor names its output after the file
+    mkdir -p "$DL/vendor_override"
+    ln -sf "$(cd "$(dirname "$VENDOR_IMG")" && pwd)/$(basename "$VENDOR_IMG")" "$DL/vendor_override/vendor.img"
+    IMG_vendor="$DL/vendor_override/vendor.img"
+    log "using your vendor image: $VENDOR_IMG"
+fi
 get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
 
 log "== unpacking images =="
@@ -361,6 +376,12 @@ prop_set "$ODM_BP" "ro.product.odm.marketname" "${DEV_marketname:-}"
 if [ "$FAMILY" = samsung ]; then
     log "== Samsung mount points =="
     run "$PY" "$HERE/lib/samsung_fixups.py" mounts "$WORK"
+    run "$PY" "$HERE/lib/samsung_fixups.py" services "$WORK"
+fi
+if [ "$DEBUG" -eq 1 ]; then
+    log "[DEBUG] anyone with a USB cable gets a shell on this build: for boot logs only"
+    prop_set "$PROD_BP" "ro.adb.secure" "0"
+    prop_set "$PROD_BP" "persist.sys.usb.config" "adb"
 fi
 
 # SELinux config synthesis (delegated to Python helper)

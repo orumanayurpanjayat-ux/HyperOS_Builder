@@ -24,6 +24,11 @@ on:
         required: false
         default: ""
         type: string
+      debug:
+        description: "Debug build: USB debugging from boot, no prompt (boot loop logs only)"
+        required: false
+        default: false
+        type: boolean
       upload_pixeldrain:
         description: "Upload the finished zip to pixeldrain (needs PIXELDRAIN_API_KEY)"
         required: false
@@ -51,6 +56,7 @@ jobs:
         run: |
           ARGS=(--device "${{ inputs.device }}" --stock "${{ inputs.stock_url }}" --hyperos "${{ inputs.hyperos_url }}")
           [ -n "${{ inputs.name }}" ] && ARGS+=(--name "${{ inputs.name }}")
+          if [ "${{ inputs.debug }}" = true ]; then ARGS+=(--debug); fi
           ./port.sh "${ARGS[@]}"
 
       - name: Upload artifact
@@ -64,7 +70,7 @@ jobs:
           compression-level: 0
 
       - name: Upload to pixeldrain
-        if: ${{ inputs.upload_pixeldrain }}
+        if: ${{ inputs.upload_pixeldrain && !inputs.debug }}
         env:
           PIXELDRAIN_API_KEY: ${{ secrets.PIXELDRAIN_API_KEY }}
         run: |

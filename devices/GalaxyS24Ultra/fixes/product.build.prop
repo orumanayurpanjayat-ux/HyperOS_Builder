@@ -1,2 +1,4 @@
 persist.miui.density_v2=600
 ro.sf.lcd_density=600
+# a system app missing from the permission list logs instead of boot looping
+ro.control_privapp_permissions=log
