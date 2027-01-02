@@ -1,4 +1,4 @@
-# HyperOS port for OnePlus
+# HyperOS port for OnePlus and Galaxy S24 Ultra
 
 An auto-porter that builds a HyperOS ROM for OnePlus phones. It supports
 **HyperOS 2, 3 and 4** as the donor and combines it with a OnePlus stock ROM:
@@ -36,9 +36,13 @@ Never booted on hardware. Needs a bootloader unlocked **before** One UI 8.
 
 - Donor: Xiaomi 14 (houji). Try HyperOS 3 (Android 16) before HyperOS 4 (Android 17).
 - `--stock`: One UI 7 or older firmware zip, AP tar, or super.img.
-- The build adds the mount points the stock fstab needs, removes SELinux
-  clashes and stops if the combined policy does not compile (`secilc`).
-- Output is `out/HyperOS-GalaxyS24Ultra-port.tar` (`super` + disabled `vbmeta`).
+- The build adds the mount points the stock fstab needs, disables the
+  One-UI-only VaultKeeper service, removes SELinux clashes and stops if the
+  combined policy does not compile (`secilc`).
+- Output is `out/HyperOS-GalaxyS24Ultra-port.tar`: a rebuilt `super` (raw when
+  the stock super is raw, sparse when it is sparse), disabled `vbmeta` and
+  `vbmeta_system`, and the stock non-super AP members unchanged. The stock
+  `vendor_dlkm` and `system_dlkm` stay byte-identical.
 
 ### If it boot loops
 
@@ -99,6 +103,8 @@ Options:
 --work <dir>          working directory (default: work)
 --res <dir>           overlay directory (default: RES)
 --keep-work           keep the working tree instead of cleaning it up
+--vendor <img>        use this vendor image instead of the stock ROM's
+--debug               USB debugging on from boot, no prompt (adds -debug to the default name)
 ```
 
 `port.sh` is the entry point. It's mostly Bash, and calls small Python helpers
@@ -111,10 +117,8 @@ the Google Drive download (`lib/gdrive.py`).
 1. Fork this repo.
 2. For the automatic pixeldrain upload, add your key under **Settings → Secrets
    and variables → Actions** as `PIXELDRAIN_API_KEY`.
-3. Open the **Actions** tab, pick **Build HyperOS for OnePlus**, and **Run
-   workflow**.
-4. Choose the **device**, then paste the OnePlus stock ROM link and the HyperOS
-   link.
+3. Open the **Actions** tab, pick **Port HyperOS**, and **Run workflow**.
+4. Choose the **device**, then paste the stock ROM link and the HyperOS link.
 
 The finished zip is attached to the run as an artifact. The **Upload to
 pixeldrain** toggle (on by default) also uploads it and prints a share link; if

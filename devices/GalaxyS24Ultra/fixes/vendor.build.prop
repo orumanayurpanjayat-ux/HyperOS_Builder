@@ -1,0 +1,13 @@
+# Galaxy S24 Ultra (e3q) vendor props (device-local; never from shared OnePlus fixes).
+# Facts taken from the LineageOS e3q device tree's vendor.prop
+# (github.com/fswmae/android_device_samsung_e3q) so the stock Samsung vendor
+# partition exposes the e3q fingerprint sensor and radio configuration that
+# HyperOS does not ship.
+#
+# Fingerprint (ultrasonic under-display sensor, e3q coordinates/radius)
+ro.vendor.fingerprint.type=udfps
+ro.vendor.fingerprint.sensor_location=720|2327|147
+ro.vendor.fingerprint.force_calibrate=true
+
+# Radio
+ro.radio.noril=no

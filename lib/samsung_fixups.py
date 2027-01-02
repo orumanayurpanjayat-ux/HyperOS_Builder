@@ -21,8 +21,10 @@ def save(path, ls):
         f.write("\n".join(ls))
 
 # ---- mount points ---------------------------------------------------------
-NOT_OURS = {"mnt", "data", "storage", "vendor", "odm", "metadata"}
-PARTITIONS = {"system", "system_ext", "product", "system_dlkm", "vendor_dlkm", "odm_dlkm"}
+# Only nested mount points that live inside a partition we build. Top-level
+# paths such as /cache, /prism, /optics or /efs are separate partitions, not
+# directories inside system.img.
+MOUNT_PARTS = ("system", "system_ext", "product", "vendor", "odm")
 
 def mounts(work):
     entries = []
@@ -37,23 +39,28 @@ def mounts(work):
             die("stock fstab mounts /%s only as %s; EROFS images would not boot" % (p, "/".join(types)))
     for c in entries:
         mnt, fstype = c[1], c[2]
-        parts = mnt.strip("/").split("/")
-        if not mnt.startswith("/") or fstype in ("emmc", "swap") or parts[0] in NOT_OURS:
+        if not mnt.startswith("/") or fstype in ("emmc", "swap"):
             continue
-        if len(parts) == 1 and parts[0] in PARTITIONS: continue
-        if parts[0] in ("product", "system_ext"): part, rel = parts[0], "/".join(parts[1:])
-        else: part, rel = "system", "/".join(parts)
-        dst = os.path.join(work, part, rel)
+        parts = [x for x in mnt.split("/") if x]
+        if len(parts) < 2 or parts[0] not in MOUNT_PARTS:
+            continue
+        part, rel = parts[0], "/".join(parts[1:])
+        part_dir = os.path.join(work, part)
+        if not os.path.isdir(part_dir):
+            continue
+        dst = os.path.join(part_dir, rel)
         if os.path.isdir(dst) and not os.path.islink(dst): continue
         if os.path.lexists(dst): os.remove(dst)
         os.makedirs(dst)
         # a replaced symlink keeps its old fs_config mode, so set it
+        os.makedirs(os.path.join(work, "config"), exist_ok=True)
         fsc = os.path.join(work, "config", part + "_fs_config")
         ent, order = ec.load_fs_config(fsc)
         key = part + "/" + rel
-        if key in ent:
-            ent[key] = ["0", "0", "0755"]
-            save(fsc, [" ".join([k] + ent[k]) for k in order] + [""])
+        if key not in ent:
+            order.append(key)
+        ent[key] = ["0", "0", "0755"]
+        save(fsc, [" ".join([k] + ent[k]) for k in order] + [""])
         note("mount point added: %s (in %s.img)" % (mnt, part))
 
 # ---- vendor services ------------------------------------------------------
@@ -72,28 +79,49 @@ def services(work):
             if hit: save(rc, out)
 
 # ---- SELinux --------------------------------------------------------------
+def system_root(work):
+    """The donor system root: EROFS extracts as work/system/system, ext4 as work/system."""
+    nested = os.path.join(work, "system", "system")
+    flat = os.path.join(work, "system")
+    if os.path.isfile(os.path.join(nested, "build.prop")): return nested
+    if os.path.isfile(os.path.join(flat, "build.prop")): return flat
+    if os.path.isdir(os.path.join(nested, "etc", "selinux")): return nested
+    if os.path.isdir(os.path.join(flat, "etc", "selinux")): return flat
+    return nested if os.path.isdir(nested) else flat
+
 def policy_files(work):
-    s = work + "/system/system/etc/selinux"
-    se = work + "/system_ext/etc/selinux"
-    pr = work + "/product/etc/selinux"
-    ve = work + "/vendor/etc/selinux"
-    od = work + "/odm/etc/selinux"
-    v = "".join(lines(ve + "/plat_sepolicy_vers.txt")).strip()
+    s = os.path.join(system_root(work), "etc", "selinux")
+    se = os.path.join(work, "system_ext", "etc", "selinux")
+    pr = os.path.join(work, "product", "etc", "selinux")
+    ve = os.path.join(work, "vendor", "etc", "selinux")
+    od = os.path.join(work, "odm", "etc", "selinux")
+    v = "".join(lines(os.path.join(ve, "plat_sepolicy_vers.txt"))).strip()
     if not v: die("stock vendor has no plat_sepolicy_vers.txt")
-    for need in (s + "/plat_sepolicy.cil", s + "/mapping/%s.cil" % v,
-                 ve + "/vendor_sepolicy.cil", ve + "/plat_pub_versioned.cil"):
+    for need in (os.path.join(s, "plat_sepolicy.cil"),
+                 os.path.join(s, "mapping", "%s.cil" % v),
+                 os.path.join(ve, "vendor_sepolicy.cil"),
+                 os.path.join(ve, "plat_pub_versioned.cil")):
         if not os.path.isfile(need):
-            die("missing %s: this HyperOS cannot run vendor policy %s" % (need[len(work)+1:], v))
-    g = "".join(lines(ve + "/genfs_labels_version.txt")).strip()
+            die("missing %s: this HyperOS cannot run vendor policy %s" %
+                (os.path.relpath(need, work), v))
+    g = "".join(lines(os.path.join(ve, "genfs_labels_version.txt"))).strip()
     # same order as init/selinux.cpp
-    order = [s + "/mapping/%s.compat.cil" % v, se + "/system_ext_sepolicy.cil",
-             se + "/mapping/%s.cil" % v, se + "/mapping/%s.compat.cil" % v,
-             pr + "/product_sepolicy.cil", pr + "/mapping/%s.cil" % v,
-             ve + "/plat_pub_versioned.cil", ve + "/vendor_sepolicy.cil",
-             od + "/odm_sepolicy.cil", s + "/plat_sepolicy_genfs_%s.cil" % g]
-    head = [s + "/plat_sepolicy.cil", s + "/mapping/%s.cil" % v]
-    donor = [head[0], se + "/system_ext_sepolicy.cil", pr + "/product_sepolicy.cil"]
-    stock = [ve + "/vendor_sepolicy.cil", od + "/odm_sepolicy.cil"]
+    order = [os.path.join(s, "mapping", "%s.compat.cil" % v),
+             os.path.join(se, "system_ext_sepolicy.cil"),
+             os.path.join(se, "mapping", "%s.cil" % v),
+             os.path.join(se, "mapping", "%s.compat.cil" % v),
+             os.path.join(pr, "product_sepolicy.cil"),
+             os.path.join(pr, "mapping", "%s.cil" % v),
+             os.path.join(ve, "plat_pub_versioned.cil"),
+             os.path.join(ve, "vendor_sepolicy.cil"),
+             os.path.join(od, "odm_sepolicy.cil"),
+             os.path.join(s, "plat_sepolicy_genfs_%s.cil" % g)]
+    head = [os.path.join(s, "plat_sepolicy.cil"),
+            os.path.join(s, "mapping", "%s.cil" % v)]
+    donor = [head[0], os.path.join(se, "system_ext_sepolicy.cil"),
+             os.path.join(pr, "product_sepolicy.cil")]
+    stock = [os.path.join(ve, "vendor_sepolicy.cil"),
+             os.path.join(od, "odm_sepolicy.cil")]
     return head, [f for f in order if os.path.isfile(f)], \
         [f for f in donor if os.path.isfile(f)], [f for f in stock if os.path.isfile(f)]
 
@@ -124,14 +152,15 @@ def fix_property_contexts(work, cil):
         for l in lines(f):
             types.update(re.findall(r"\((?:type|typealias)\s+([A-Za-z0-9_.]+)\)", l))
     # stock first: on a clash the donor line is the one dropped
-    files = ["vendor/etc/selinux/vendor_property_contexts",
-             "odm/etc/selinux/odm_property_contexts",
-             "system/system/etc/selinux/plat_property_contexts",
-             "system_ext/etc/selinux/system_ext_property_contexts",
-             "product/etc/selinux/product_property_contexts"]
+    files = [os.path.join(work, "vendor", "etc", "selinux", "vendor_property_contexts"),
+             os.path.join(work, "odm", "etc", "selinux", "odm_property_contexts"),
+             os.path.join(system_root(work), "etc", "selinux", "plat_property_contexts"),
+             os.path.join(work, "system_ext", "etc", "selinux", "system_ext_property_contexts"),
+             os.path.join(work, "product", "etc", "selinux", "product_property_contexts")]
     seen = set()
-    for rel in files:
-        ls = lines(work + "/" + rel); out = []
+    for path in files:
+        rel = os.path.relpath(path, work)
+        ls = lines(path); out = []
         for l in ls:
             c = l.split("#", 1)[0].split()
             if len(c) >= 2:
@@ -144,7 +173,7 @@ def fix_property_contexts(work, cil):
                     note("removed property %s, unknown type %s (%s)" % (c[0], t, rel)); continue
                 seen.add(key)
             out.append(l)
-        if len(out) != len(ls): save(work + "/" + rel, out)
+        if len(out) != len(ls): save(path, out)
 
 def secilc(head, rest):
     with tempfile.NamedTemporaryFile() as out:

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# HyperOS (2-4) -> OnePlus auto-porter (multi-device; see devices/).
+# HyperOS (2-4) -> OnePlus / Galaxy S24 Ultra auto-porter (multi-device; see devices/).
 #   ./port.sh --device <OnePlus13|OnePlus15|GalaxyS24Ultra> --stock <stock-rom> --hyperos <hyperos-rom>
 # Inputs: URL, zip, payload.bin or an unpacked directory.
-#   --vendor <vendor.img>  use this EROFS vendor instead of the stock ROM's
+#   --vendor <vendor.img>  use this vendor image instead of the stock ROM's
 #   --debug                USB debugging on from boot, no prompt (for logs)
 
 set -euo pipefail
@@ -31,6 +31,7 @@ quiet_run() {
 
 # args
 DEVICE=""; STOCK=""; HOS4=""; WORK="work"; OUT="out"; RES="$HERE/RES"
+RES_OVERRIDDEN=0
 NAME=""; KEEP_WORK=0; DEBUG=0; VENDOR_IMG=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -39,7 +40,7 @@ while [ $# -gt 0 ]; do
         --hos4|--hyperos) HOS4="$2"; shift 2;;
         --work) WORK="$2"; shift 2;;
         --out) OUT="$2"; shift 2;;
-        --res) RES="$2"; shift 2;;
+        --res) RES="$2"; RES_OVERRIDDEN=1; shift 2;;
         --name) NAME="$2"; shift 2;;
         --keep-work) KEEP_WORK=1; shift;;
         --vendor) VENDOR_IMG="$2"; shift 2;;
@@ -48,17 +49,19 @@ while [ $# -gt 0 ]; do
         *) die "unknown arg: $1";;
     esac
 done
-[ -n "$DEVICE" ] || die "--device is required (a name under devices/, e.g. OnePlus13 or OnePlus15)"
+[ -n "$DEVICE" ] || die "--device is required (a name under devices/, e.g. OnePlus13, OnePlus15 or GalaxyS24Ultra)"
 [ -f "$HERE/devices/$DEVICE/device.conf" ] || die "unknown device: $DEVICE (see devices/)"
-[ -n "$STOCK" ] || die "--stock is required (OnePlus stock ROM)"
+[ -n "$STOCK" ] || die "--stock is required (stock firmware/ROM matching the device)"
 [ -n "$HOS4" ] || die "--hyperos is required (HyperOS 2-4 ROM)"
 if [ -z "$NAME" ]; then
     NAME="HyperOS-$DEVICE-port"
     if [ "$DEBUG" -eq 1 ]; then NAME="$NAME-debug"; fi
 fi
+[ -z "$VENDOR_IMG" ] || [ -f "$VENDOR_IMG" ] || die "--vendor: no such file: $VENDOR_IMG"
 
 # load devices/<DEVICE>/device.conf (key=value) into DEV_<key> vars
 while IFS= read -r line; do
+    line="${line%$'\r'}"
     case "$line" in ""|\#*) continue;; esac
     case "$line" in *=*) : ;; *) continue;; esac
     k="${line%%=*}"; v="${line#*=}"
@@ -67,10 +70,13 @@ while IFS= read -r line; do
     [ -n "$k" ] && eval "DEV_${k}=\$v"
 done < "$HERE/devices/$DEVICE/device.conf"
 FAMILY="${DEV_family:-oneplus}"
-# Samsung must never inherit OnePlus fixes or overlays
+# Samsung must never inherit OnePlus fixes or overlays. The S24U path keeps
+# vendor_dlkm/system_dlkm raw, but applies device-local patches to vendor/odm.
 if [ "$FAMILY" = samsung ]; then
     FIXES="$HERE/devices/$DEVICE/fixes"
-    RES="$HERE/devices/$DEVICE/RES"
+    if [ "$RES_OVERRIDDEN" -eq 0 ]; then
+        RES="$HERE/devices/$DEVICE/RES"
+    fi
 fi
 [ -x "$MKFS" ] || die "missing $MKFS"
 [ -x "$EXTRACT" ] || die "missing $EXTRACT"
@@ -159,9 +165,88 @@ get_images() {   # resolved outdir label parts... ; sets IMG_<part> vars
     done
 }
 
+# Quiet probe for an optional donor partition (Samsung mi_ext is optional).
+# Echoes the image path if present; returns nonzero if absent or unreadable.
+try_image() {   # resolved outdir label part
+    local resolved="$1" outdir="$2" label="$3" part="$4"
+    mkdir -p "$outdir"
+    if [ -d "$resolved" ]; then
+        [ -f "$resolved/$part.img" ] || return 1
+        printf '%s\n' "$resolved/$part.img"
+        return 0
+    fi
+    if [ -f "$outdir/$part.img" ]; then
+        printf '%s\n' "$outdir/$part.img"
+        return 0
+    fi
+    local tool; tool="$(find_dumper)"
+    if [ -n "$tool" ]; then
+        if "$tool" "$resolved" -o "$outdir" -i "$part" >/dev/null 2>&1 \
+            && [ -f "$outdir/$part.img" ]; then
+            printf '%s\n' "$outdir/$part.img"
+            return 0
+        fi
+        rm -f "$outdir/$part.img"
+        return 1
+    fi
+    local ex="$outdir/${label}_zip" payload=""
+    if [ -f "$ex/$part.img" ]; then
+        printf '%s\n' "$ex/$part.img"
+        return 0
+    fi
+    if [ -f "$ex/payload.bin" ]; then
+        payload="$ex/payload.bin"
+    else
+        case "$resolved" in
+            *.zip)
+                local member
+                member="$(unzip -Z1 "$resolved" 2>/dev/null | grep -m1 '\(^\|/\)payload\.bin$' || true)"
+                mkdir -p "$ex"
+                if [ -n "$member" ]; then
+                    unzip -o -j "$resolved" "$member" -d "$ex" >/dev/null 2>&1 || true
+                    payload="$ex/payload.bin"
+                else
+                    unzip -o "$resolved" '*.img' -d "$ex" >/dev/null 2>&1 || true
+                    if [ -f "$ex/$part.img" ]; then
+                        printf '%s\n' "$ex/$part.img"
+                        return 0
+                    fi
+                    return 1
+                fi
+                ;;
+            *) payload="$resolved";;
+        esac
+    fi
+    [ -f "$payload" ] || return 1
+    if "$PY" "$HERE/lib/payload_extractor.py" -o "$outdir" -p "$part" "$payload" >/dev/null 2>&1 \
+        && [ -f "$outdir/$part.img" ]; then
+        printf '%s\n' "$outdir/$part.img"
+        return 0
+    fi
+    rm -f "$outdir/$part.img"
+    return 1
+}
+
+get_optional_image() {   # resolved outdir label part ; sets IMG_<part> (empty if absent)
+    local resolved="$1" outdir="$2" label="$3" part="$4" path=""
+    if path="$(try_image "$resolved" "$outdir" "$label" "$part")"; then
+        eval "IMG_$part=\"$path\""
+        log "using optional $part image: $(basename "$path")"
+    else
+        eval "IMG_$part=\"\""
+        log "optional $part not found in donor; continuing without it"
+    fi
+}
+
 unpack_erofs() {
     [ "$(od -An -tx1 -j1024 -N4 "$1" | tr -d ' ')" = e2e1f5e0 ] || die "$1 is not EROFS (unsupported)"
     log "unpacking $(basename "$1")"; quiet_run "$EXTRACT" -i "$1" -x -s -f -o "$2"
+}
+
+# Samsung path: unpack EROFS, ext4 or Android-sparse images by content.
+unpack_image() {   # image workdir part
+    log "unpacking $(basename "$1")"
+    quiet_run "$PY" "$HERE/lib/unpack_partition.py" "$1" "$2" "$3" --extract-erofs "$EXTRACT"
 }
 
 # build.prop helpers
@@ -197,8 +282,10 @@ apply_fix() {   # target header fixfile
     local target="$1" header="$2" fixfile="$FIXES/$3"
     [ -f "$fixfile" ] || return 0
     local lines=()
-    mapfile -t lines < <(grep -v '^[[:space:]]*#' "$fixfile" | grep -v '^[[:space:]]*$' || true)
-    if [ ${#lines[@]} -gt 0 ]; then prop_append "$target" "$header" "${lines[@]}"; fi
+    # Fix files may have CRLF on Windows checkouts; strip CR so the target
+    # partition's build.prop/property_contexts always stays valid LF.
+    mapfile -t lines < <(tr -d '\r' < "$fixfile" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' || true)
+    [ ${#lines[@]} -gt 0 ] && prop_append "$target" "$header" "${lines[@]}"
 }
 prop_set() {   # file key value ; replace key=... (append if absent)
     local file="$1" key="$2" val="$3"
@@ -215,49 +302,103 @@ log "== resolving inputs =="
 STOCK_SRC="$(resolve_input "$STOCK" "$DL" stock)"
 HOS4_SRC="$(resolve_input "$HOS4" "$DL" hyperos)"
 
-log "== extracting payloads =="
+# linked as vendor.img: the EROFS extractor names its output after the file
+VENDOR_OVERRIDE_IMG=""
+if [ -n "$VENDOR_IMG" ]; then
+    mkdir -p "$DL/vendor_override"
+    VENDOR_OVERRIDE_IMG="$DL/vendor_override/vendor.img"
+    ln -sf "$(cd "$(dirname "$VENDOR_IMG")" && pwd)/$(basename "$VENDOR_IMG")" "$VENDOR_OVERRIDE_IMG"
+    log "using your vendor image: $VENDOR_IMG"
+fi
+
+log "== extracting images =="
 if [ "$FAMILY" = samsung ]; then
     run "$PY" "$HERE/lib/samsung_stock.py" "$STOCK_SRC" "$DL/stock_img"
     # free disk: drop the firmware we downloaded (never a file you passed in)
     case "$STOCK_SRC" in "$DL"/*) rm -f "$STOCK_SRC";; esac
-    STOCK_SRC="$DL/stock_img"
+    STOCK_DIR="$DL/stock_img"
+    for p in vendor odm vendor_dlkm system_dlkm; do
+        [ -s "$STOCK_DIR/$p.img" ] || die "stock extraction did not produce $p.img"
+    done
+    VENDOR_SRC="$STOCK_DIR/vendor.img"
+    if [ -n "$VENDOR_OVERRIDE_IMG" ]; then VENDOR_SRC="$VENDOR_OVERRIDE_IMG"; fi
+    get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product
+    get_optional_image "$HOS4_SRC" "$DL/hyperos_img" hyperos mi_ext
+else
+    get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
+    if [ -n "$VENDOR_OVERRIDE_IMG" ]; then IMG_vendor="$VENDOR_OVERRIDE_IMG"; fi
+    get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
+    STOCK_DIR="$DL/stock_img"
 fi
-get_images "$STOCK_SRC" "$DL/stock_img" stock vendor odm
-if [ -n "$VENDOR_IMG" ]; then
-    [ -f "$VENDOR_IMG" ] || die "--vendor: no such file: $VENDOR_IMG"
-    # linked as vendor.img: the extractor names its output after the file
-    mkdir -p "$DL/vendor_override"
-    ln -sf "$(cd "$(dirname "$VENDOR_IMG")" && pwd)/$(basename "$VENDOR_IMG")" "$DL/vendor_override/vendor.img"
-    IMG_vendor="$DL/vendor_override/vendor.img"
-    log "using your vendor image: $VENDOR_IMG"
-fi
-get_images "$HOS4_SRC" "$DL/hyperos_img" hyperos system system_ext product mi_ext
 
 log "== unpacking images =="
-unpack_erofs "$IMG_vendor" "$WORK"
-unpack_erofs "$IMG_odm" "$WORK"
-unpack_erofs "$IMG_system" "$WORK"
-unpack_erofs "$IMG_system_ext" "$WORK"
-unpack_erofs "$IMG_product" "$WORK"
-unpack_erofs "$IMG_mi_ext" "$WORK"
-MIEXT="$WORK/mi_ext"
-if [ "$FAMILY" = samsung ] && [ "$KEEP_WORK" -eq 0 ]; then
-    for f in "$HOS4_SRC" "$IMG_system" "$IMG_system_ext" "$IMG_product" "$IMG_mi_ext"; do
-        case "$f" in "$DL"/*) rm -f "$f";; esac
+if [ "$FAMILY" = samsung ]; then
+    for part in system system_ext product vendor odm mi_ext; do
+        rm -rf "$WORK/$part"
+        rm -f "$WORK/config/${part}_fs_config" "$WORK/config/${part}_file_contexts" \
+              "$WORK/config/${part}_fs_options"
     done
+    unpack_image "$IMG_system" "$WORK" system
+    unpack_image "$IMG_system_ext" "$WORK" system_ext
+    unpack_image "$IMG_product" "$WORK" product
+    if [ -n "${IMG_mi_ext:-}" ]; then
+        unpack_image "$IMG_mi_ext" "$WORK" mi_ext
+    fi
+    # Stock vendor/odm (or --vendor) are patched per S24U device fixes and
+    # rebuilt; vendor_dlkm/system_dlkm are never unpacked and stay raw stock.
+    unpack_image "$VENDOR_SRC" "$WORK" vendor
+    unpack_image "$STOCK_DIR/odm.img" "$WORK" odm
+    if [ "$KEEP_WORK" -eq 0 ]; then
+        # free disk: drop downloaded donor images once unpacked
+        for f in "$HOS4_SRC" "$IMG_system" "$IMG_system_ext" "$IMG_product" "${IMG_mi_ext:-}"; do
+            [ -f "$f" ] || continue
+            case "$f" in "$DL"/*) rm -f "$f";; esac
+        done
+    fi
+else
+    unpack_erofs "$IMG_vendor" "$WORK"
+    unpack_erofs "$IMG_odm" "$WORK"
+    unpack_erofs "$IMG_system" "$WORK"
+    unpack_erofs "$IMG_system_ext" "$WORK"
+    unpack_erofs "$IMG_product" "$WORK"
+    unpack_erofs "$IMG_mi_ext" "$WORK"
 fi
+MIEXT="$WORK/mi_ext"
 
-# 12-step assembly
-PRODUCT="$WORK/product"; SYS="$WORK/system/system"
+# 12-step assembly.  EROFS system images extracted by extract.erofs normally
+# contain a system/ root directory (SYS=work/system/system), while an ext4
+# system.img unpacks its root directly under work/system.  Detect which layout
+# the donor produced instead of assuming the nested one.
+if [ -f "$WORK/system/system/build.prop" ]; then
+    SYS="$WORK/system/system"
+elif [ -f "$WORK/system/build.prop" ]; then
+    SYS="$WORK/system"
+else
+    # Some images may keep build.prop under etc/; keep the historical layout.
+    [ -d "$WORK/system/system" ] && SYS="$WORK/system/system" || SYS="$WORK/system"
+    [ -d "$SYS" ] || die "donor system image did not unpack a system root under $WORK/system"
+fi
+PRODUCT="$WORK/product"
 SYSEXT="$WORK/system_ext"; VENDOR="$WORK/vendor"; ODM="$WORK/odm"
 PROD_BP="$PRODUCT/etc/build.prop"
 ODM_BP="$ODM/build.prop"
-# init on a modern vendor reads only odm/etc/build.prop
-if [ "$FAMILY" = samsung ]; then ODM_BP="$ODM/etc/build.prop"; mkdir -p "$ODM/etc"; fi
+if [ -f "$ODM/etc/build.prop" ] && [ ! -f "$ODM_BP" ]; then ODM_BP="$ODM/etc/build.prop"; fi
+if [ "$FAMILY" = samsung ]; then
+    # init on a modern vendor reads only odm/etc/build.prop
+    ODM_BP="$ODM/etc/build.prop"
+    mkdir -p "$ODM/etc"
+    # Keep legacy stock props if the image only shipped /odm/build.prop
+    if [ ! -f "$ODM_BP" ] && [ -f "$ODM/build.prop" ]; then cp "$ODM/build.prop" "$ODM_BP"; fi
+fi
+
+# Overlay trees must replace existing symlinks (donor images contain dangling
+# ones, e.g. Provision/lib/arm64/libnative-jni.so) instead of failing to write
+# through them.
+copy_overlay() { cp -a --remove-destination "$1/." "$2/"; }
 
 log "[1] folding mi_ext into product + system"
-[ -d "$MIEXT/product" ] && cp -a "$MIEXT/product/." "$PRODUCT/" && rm -rf "$MIEXT/product"
-[ -d "$MIEXT/system" ] && cp -a "$MIEXT/system/." "$SYS/" && rm -rf "$MIEXT/system"
+[ -d "$MIEXT/product" ] && copy_overlay "$MIEXT/product" "$PRODUCT" && rm -rf "$MIEXT/product"
+[ -d "$MIEXT/system" ] && copy_overlay "$MIEXT/system" "$SYS" && rm -rf "$MIEXT/system"
 
 log "[2] merging mi_ext/etc/build.prop into product + system/system build.prop"
 if [ -f "$MIEXT/etc/build.prop" ]; then
@@ -275,30 +416,42 @@ tag_incremental "$PROD_BP"
 
 log "[5] moving product/pangu/system -> system/system"
 if [ -d "$PRODUCT/pangu/system" ]; then
-    cp -a "$PRODUCT/pangu/system/." "$SYS/" && rm -rf "$PRODUCT/pangu/system"
+    copy_overlay "$PRODUCT/pangu/system" "$SYS" && rm -rf "$PRODUCT/pangu/system"
 fi
 
-# step 6 vendor props live in fixes/vendor.build.prop, applied in [FIX] below
-log "[6] vendor props: applied in [FIX] if the device has any"
+if [ "$FAMILY" = samsung ]; then
+    log "[6] S24U vendor/odm patches applied from devices/$DEVICE/fixes (no OnePlus fixes)"
+else
+    log "[6] OP13 vendor props applied from fixes/vendor.build.prop (in [FIX])"
+fi
 
-log "[7] odm/build.prop: Xiaomi attestation block"
+log "[7] odm/build.prop: device attestation block"
 apply_fix "$ODM_BP" "# $SIG" odm.build.prop
 
-# OnePlus only: Samsung's odm imports must stay
 if [ "$FAMILY" != samsung ]; then
     log "[8] odm/build.prop: removing import lines"
     prop_remove_prefix "$ODM_BP" "import"
+else
+    log "[8] keeping stock odm/build.prop import lines on Samsung"
 fi
 
-log "[9] removing ro.vendor.oplus.sensor.high_pwm_rgb"
-prop_remove_prefix "$VENDOR/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
-prop_remove_prefix "$ODM_BP" "ro.vendor.oplus.sensor.high_pwm_rgb"
+if [ "$FAMILY" != samsung ]; then
+    log "[9] removing ro.vendor.oplus.sensor.high_pwm_rgb"
+    prop_remove_prefix "$VENDOR/build.prop" "ro.vendor.oplus.sensor.high_pwm_rgb"
+    prop_remove_prefix "$ODM_BP" "ro.vendor.oplus.sensor.high_pwm_rgb"
+else
+    log "[9] skipping OnePlus oplus.sensor prop cleanup on Samsung"
+fi
 
-log "[10] product/etc/build.prop: display fixes"
+log "[10] product/etc/build.prop: density 600 + status bar tint"
 apply_fix "$PROD_BP" "# $SIG" product.build.prop
 
-log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
-rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
+if [ "$FAMILY" != samsung ]; then
+    log "[11] removing system_ext/priv-app/qcrilmsgtunnel"
+    rm -rf "$SYSEXT/priv-app/qcrilmsgtunnel"
+else
+    log "[11] skipping OnePlus qcrilmsgtunnel removal on Samsung"
+fi
 
 if [ -n "${DEV_camera_gdrive_id:-}" ]; then
 log "[12] removing product/priv-app/MiuiCamera (replaced from RES)"
@@ -323,25 +476,48 @@ if [ -d "$RES" ]; then
     for part in "$RES"/*/; do
         [ -d "$part" ] || continue
         pname="$(basename "$part")"
+        if [ "$FAMILY" = samsung ]; then
+            case "$pname" in
+                system|system_ext|product|vendor|odm) ;;
+                *) die "Samsung RES overlay may only target system/system_ext/product/vendor/odm (got $pname)" ;;
+            esac
+        fi
         mkdir -p "$WORK/$pname"
-        cp -a "$part". "$WORK/$pname/"
+        copy_overlay "$part" "$WORK/$pname"
     done
 fi
-
-if [ "$FAMILY" = samsung ]; then
-    # the setup wizard replacement is not device specific, so Samsung needs it too
-    cp -a "$HERE/RES/system_ext/." "$SYSEXT/"
+# the setup wizard replacement is not device specific, so Samsung needs it too
+if [ "$FAMILY" = samsung ] && [ -d "$HERE/RES/system_ext" ]; then
+    mkdir -p "$SYSEXT"
+    copy_overlay "$HERE/RES/system_ext" "$SYSEXT"
+    log "    shared system_ext overlay applied"
 fi
 
-# vendor line-based fixes
-log "[FIX] vendor build.prop + property_contexts fixes"
-apply_fix "$VENDOR/build.prop" "# OP13 vendor props + FOD ($SIG)" vendor.build.prop
-
-PC="$VENDOR/etc/selinux/vendor_property_contexts"
-if [ -f "$PC" ]; then
-    apply_fix "$PC" "# FOD / status-bar / face prop contexts ($SIG)" vendor.property_contexts
+# vendor line-based fixes (never shared OnePlus files on Samsung)
+if [ "$FAMILY" = samsung ]; then
+    log "[FIX] S24U vendor patches (device fixes only; no OnePlus fixes)"
+    apply_fix "$VENDOR/build.prop" "# S24U vendor props ($SIG)" vendor.build.prop
+    # a system app missing from the permission allowlist logs instead of boot looping
+    prop_set "$VENDOR/build.prop" "ro.control_privapp_permissions" "log"
+    PC="$VENDOR/etc/selinux/vendor_property_contexts"
+    if [ -f "$FIXES/vendor.property_contexts" ]; then
+        if [ -f "$PC" ]; then
+            apply_fix "$PC" "# S24U prop contexts ($SIG)" vendor.property_contexts
+        else
+            log "    WARNING: vendor_property_contexts missing; S24U property contexts not applied"
+        fi
+    else
+        log "    no S24U vendor.property_contexts additions"
+    fi
 else
-    log "    WARNING: vendor_property_contexts missing; FOD props unreadable"
+    log "[FIX] vendor build.prop + property_contexts fixes"
+    apply_fix "$VENDOR/build.prop" "# OP13 vendor props + FOD ($SIG)" vendor.build.prop
+    PC="$VENDOR/etc/selinux/vendor_property_contexts"
+    if [ -f "$PC" ]; then
+        apply_fix "$PC" "# FOD / status-bar / face prop contexts ($SIG)" vendor.property_contexts
+    else
+        log "    WARNING: vendor_property_contexts missing; FOD props unreadable"
+    fi
 fi
 
 # device folder: displayconfig + device_features overlay, then scalar overrides
@@ -349,15 +525,11 @@ DDIR="$HERE/devices/$DEVICE"
 log "[DEVICE] ${DEV_name:-$DEVICE} ($DEVICE)"
 if [ -d "$DDIR/displayconfig" ]; then
     mkdir -p "$WORK/product/etc/displayconfig"
-    cp -a "$DDIR/displayconfig/." "$WORK/product/etc/displayconfig/"
+    copy_overlay "$DDIR/displayconfig" "$WORK/product/etc/displayconfig"
 fi
-DEVNAME="$(grep -m1 -E '^ro\.product\.(vendor\.)?device=' "$VENDOR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')"
-# no device file: reuse the donor's (Xiaomi 14 = houji) under the target name
-DONOR_FEAT="$PRODUCT/etc/device_features/houji.xml"
-if [ "$FAMILY" = samsung ] && [ -n "$DEVNAME" ] && [ -f "$DONOR_FEAT" ]; then
-    cp "$DONOR_FEAT" "$PRODUCT/etc/device_features/$DEVNAME.xml"
-    log "    donor houji.xml -> $DEVNAME.xml"
-fi
+DEVNAME="$(grep -m1 -E '^ro\.product\.(vendor\.)?device=' "$VENDOR/build.prop" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]' || true)"
+# Keep OnePlus behavior unchanged. On Samsung, never rename donor houji.xml
+# to an unverified e3q device_features file; only copy a device-supplied one.
 if [ -f "$DDIR/device_features.xml" ] && [ -n "$DEVNAME" ]; then
     mkdir -p "$WORK/product/etc/device_features"
     cp "$DDIR/device_features.xml" "$WORK/product/etc/device_features/$DEVNAME.xml"
@@ -367,14 +539,15 @@ prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.location.X_Y" "${DEV_fo
 prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.size.width_height" "${DEV_fod_size:-}"
 prop_set "$VENDOR/build.prop" "persist.vendor.sys.fp.fod.us.target" "${DEV_fod_target:-}"
 # vendor_init may not set persist.sys.*, so Samsung gets it from product
-RES_BP="$VENDOR/build.prop"; [ "$FAMILY" = samsung ] && RES_BP="$PROD_BP"
+RES_BP="$VENDOR/build.prop"
+if [ "$FAMILY" = samsung ]; then RES_BP="$PROD_BP"; fi
 prop_set "$RES_BP" "persist.sys.miui_resolution" "${DEV_miui_resolution:-}"
 prop_set "$PROD_BP" "persist.miui.density_v2" "${DEV_density:-}"
 prop_set "$PROD_BP" "ro.sf.lcd_density" "${DEV_density:-}"
 prop_set "$ODM_BP" "ro.product.odm.marketname" "${DEV_marketname:-}"
 
 if [ "$FAMILY" = samsung ]; then
-    log "== Samsung mount points =="
+    log "== Samsung mount points and services =="
     run "$PY" "$HERE/lib/samsung_fixups.py" mounts "$WORK"
     run "$PY" "$HERE/lib/samsung_fixups.py" services "$WORK"
 fi
@@ -389,15 +562,14 @@ log "== syncing SELinux config =="
 for part in "${PACK_PARTS[@]}"; do
     run "$PY" "$HERE/lib/erofs_config.py" sync "$WORK" "$part"
 done
-# pin vendor permission xmls to vendor_configs_file (the FOD label fix)
-if [ -d "$VENDOR/etc/permissions" ]; then
+# OnePlus only: pin vendor permission xmls to vendor_configs_file (FOD label fix)
+if [ "$FAMILY" != samsung ] && [ -d "$VENDOR/etc/permissions" ]; then
     for f in "$VENDOR/etc/permissions"/*.xml; do
         [ -e "$f" ] || continue
         run "$PY" "$HERE/lib/erofs_config.py" set "$WORK" vendor \
             "etc/permissions/$(basename "$f")" vendor_configs_file 0644
     done
 fi
-
 if [ "$FAMILY" = samsung ]; then
     log "== pre-flash checks =="
     run "$PY" "$HERE/lib/samsung_fixups.py" check "$WORK"
@@ -418,7 +590,9 @@ for part in "${PACK_PARTS[@]}"; do
         "$img" "$WORK/$part"
     log "  -> $(du -h "$img" | cut -f1)"
     IMGS+=("$img")
-    if [ "$FAMILY" = samsung ] && [ "$KEEP_WORK" -eq 0 ]; then rm -rf "${WORK:?}/$part"; fi
+    if [ "$FAMILY" = samsung ] && [ "$KEEP_WORK" -eq 0 ]; then
+        rm -rf "${WORK:?}/$part"
+    fi
 done
 
 if [ "$FAMILY" = samsung ]; then

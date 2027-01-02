@@ -100,6 +100,19 @@ def sync_config(work, part):
             fc_by_norm[norm] = line
             added_fc += 1
 
+    # mkfs.erofs --fs-config-file requires an explicit root entry and entries
+    # for every path in the image; extract.erofs usually writes "/", but keep
+    # a fallback for trees/configs that lack it.
+    if "/" not in fs_entries:
+        fs_entries["/"] = ["0", "0", "0755"]
+        fs_order.insert(0, "/")
+        added_fs += 1
+    if "/" not in fc_by_norm:
+        root_line = "/ %s" % default_label
+        fc_lines.insert(0, root_line)
+        fc_by_norm["/"] = root_line
+        added_fc += 1
+
     ensure("", True)
     for root, dirs, files in os.walk(part_dir):
         relbase = os.path.relpath(root, part_dir)

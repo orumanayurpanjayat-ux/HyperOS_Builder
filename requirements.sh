@@ -25,23 +25,23 @@ install_packages() {
     echo "== detected: $id_line =="
     case "$id_line" in
         *arch*|*manjaro*|*cachyos*|*endeavour*)
-            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar lz4
+            $SUDO pacman -Sy --needed --noconfirm python aria2 curl unzip zip tar lz4 e2fsprogs secilc
             ;;
         *debian*|*ubuntu*|*mint*|*pop*)
             $SUDO apt-get update
-            $SUDO apt-get install -y python3 aria2 curl unzip zip tar lz4 secilc
+            $SUDO apt-get install -y python3 aria2 curl unzip zip tar lz4 e2fsprogs secilc
             ;;
         *fedora*|*rhel*|*centos*)
-            $SUDO dnf install -y python3 aria2 curl unzip zip tar lz4 secilc
+            $SUDO dnf install -y python3 aria2 curl unzip zip tar lz4 e2fsprogs secilc
             ;;
         *)
-            echo "unsupported distro; install manually: python3 aria2 curl unzip zip tar lz4"
+            echo "unsupported distro; install manually: python3 aria2 curl unzip zip tar lz4 e2fsprogs secilc"
             return 1
             ;;
     esac
 }
 
-# rhythmcache/payload-dumper-rust — reads payload.bin or a ROM zip directly.
+# rhythmcache/payload-dumper-rust - reads payload.bin or a ROM zip directly.
 PDR_TAG="payload-dumper-rust-v0.8.4"
 PDR_ASSET="payload_dumper-linux-x86_64.zip"
 install_payload_dumper() {
@@ -70,4 +70,4 @@ install_payload_dumper() {
 install_packages
 install_payload_dumper
 chmod +x "$HERE/bin/Linux/x86_64/mkfs.erofs" "$HERE/bin/Linux/x86_64/extract.erofs" 2>/dev/null || true
-echo "== requirements installed. now run:  ./port.sh --stock <op13-rom> --hyperos <hyperos-rom> =="
+echo "== requirements installed. now run:  ./port.sh --device <OnePlus13|OnePlus15|GalaxyS24Ultra> --stock <stock-rom> --hyperos <hyperos-rom> =="
